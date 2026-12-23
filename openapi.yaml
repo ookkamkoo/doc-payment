@@ -15,6 +15,7 @@ info:
     **Bearer Token** – ส่ง header `Authorization: Bearer <token>` (token ที่ได้รับจากผู้ดูแลระบบ)
     - endpoint ของ **KTB** ใช้ token ของ KTB
     - endpoint ของ **SCB** ใช้ token ของ SCB
+    - **1 token ต่อ 1 บัญชี** – ถ้ามีหลายบัญชี ให้สร้าง token แยกบัญชีละตัว (`POST /payment/create` ด้วย `name` คนละชื่อ)
 
     ## ลำดับการใช้งาน
     0. `POST /payment/create` สร้าง token (ทำครั้งแรกครั้งเดียว – ดูหัวข้อ **Token**)
@@ -37,7 +38,7 @@ info:
 # fields = ค่ากลางตามชื่อฟิลด์ | overrides = เฉพาะ endpoint ("<bank>/<endpoint>" หรือ "<bank>/*") ระบุด้วย path เช่น data.amount
 x-body-comments:
   fields:
-    name: "ชื่อผู้ใช้งาน / ระบบ (ชื่อเดิมจะได้ token เดิม)"
+    name: "ชื่อของ token – 1 token ต่อ 1 บัญชี ตั้งชื่อไม่ซ้ำกัน (ชื่อเดิมจะได้ token เดิม)"
     account: บัญชีธนาคารที่ใช้ทำรายการ
     maker: user ผู้อนุมัติ (maker) – Gmail ของ user นี้ใช้รับ OTP
     companyCode: รหัสบริษัท
@@ -92,7 +93,7 @@ servers:
 tags:
   - name: System
   - name: Token
-    description: สร้าง token สำหรับใช้เป็น Bearer token ของ endpoint ธนาคาร
+    description: สร้าง token สำหรับใช้เป็น Bearer token ของ endpoint ธนาคาร – **1 token ต่อ 1 บัญชี**
   - name: KTB / Gmail
     description: |
       ธนาคารกรุงไทย – เชื่อม Gmail เพื่อให้ระบบอ่าน OTP อัตโนมัติ (ทำครั้งแรกครั้งเดียวต่อ token)
@@ -140,6 +141,10 @@ paths:
         - ถ้า `name` นี้ยังไม่มี → สร้าง token ใหม่ ตอบ **201**
         - ถ้า `name` นี้มีอยู่แล้ว → ตอบข้อมูลเดิม (token เดิม) **200** – ไม่สร้างซ้ำ
 
+        ⚠️ **1 token ต่อ 1 บัญชี** – ระบบเก็บ session ธนาคารและสิทธิ์ Gmail ไว้กับ token
+        ถ้าใช้ token เดียวกับหลายบัญชี session จะทับกันและเรียกผิดบัญชีได้
+        → มีหลายบัญชีให้สร้าง token แยก โดยใช้ `name` คนละชื่อ เช่น `p2p-ktb-0170798143`, `p2p-scb-8422691524`
+
         นำ `data.token` ไปใส่ที่ปุ่ม **ใส่ Token** (`ktbAuth` / `scbAuth`) แล้วทำ Gmail ของธนาคารต่อ
       requestBody:
         required: true
@@ -149,7 +154,7 @@ paths:
               type: object
               required: [name]
               properties:
-                name: { type: string, example: "p2p-payment", description: ชื่อผู้ใช้งาน / ระบบ (ใช้เป็น key – ชื่อเดิมได้ token เดิม) }
+                name: { type: string, example: "p2p-payment", description: "ชื่อของ token (1 token ต่อ 1 บัญชี – ชื่อเดิมได้ token เดิม)" }
             example:
               name: ""
       responses:
