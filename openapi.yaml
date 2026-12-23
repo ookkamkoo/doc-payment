@@ -1,0 +1,1353 @@
+openapi: 3.0.3
+info:
+  title: Payment K Services API
+  version: 1.0.0
+  description: |
+    API สำหรับเชื่อมต่อธนาคาร **KTB** และ **SCB** (ดูยอดเงิน, Statement, ตรวจชื่อบัญชี, โอนเงิน)
+
+    ## วิธีทดสอบในหน้านี้
+    1. KTB และ SCB อยู่คนละ server – หน้า docs เลือก server ให้ตาม endpoint อัตโนมัติ
+       - **KTB** → `http://203.172.89.145:3000/api/v1`
+       - **SCB** → `http://143.198.81.200:3000/api/v1`
+    2. กด **ใส่ Token** แล้วใส่ token ของ **KTB** (`ktbAuth`) และ **SCB** (`scbAuth`) – คนละตัวกัน ใส่ครั้งเดียว ระบบเลือกให้ตาม endpoint
+    3. เปิด endpoint ที่ต้องการ แล้วกรอกข้อมูลของคุณเองในช่อง **ข้อมูลที่ส่ง (Request body)** จากนั้นกด **ส่งคำขอ**
+       – ดูรูปแบบ / ตัวอย่างค่าแต่ละ field ได้ที่แท็บ **โครงสร้างข้อมูล**
+
+    ## การยืนยันตัวตน
+    **Bearer Token** – ส่ง header `Authorization: Bearer <token>` (token ที่ได้รับจากผู้ดูแลระบบ)
+    - endpoint ของ **KTB** ใช้ token ของ KTB
+    - endpoint ของ **SCB** ใช้ token ของ SCB
+
+    ## ลำดับการใช้งาน
+    1. `POST /payment/{bank}/getGmailUrl` → เปิด URL ที่ได้เพื่ออนุญาต Gmail (ใช้อ่าน OTP)
+    2. `POST /payment/{bank}/confirmGmailUrl` ส่ง `code` ที่ได้จาก Google → ระบบบันทึกสิทธิ์อ่าน Gmail ไว้ให้
+    3. เรียก endpoint ธนาคาร (getBalance / getStatement / getName / tranfer)
+
+    ## รูปแบบ Response
+    | กรณี | รูปแบบ | HTTP |
+    |---|---|---|
+    | สำเร็จ | `{ "status": "success", "data": ... }` | 200 |
+    | ข้อมูลไม่ครบ / ยังไม่ authorize | `{ "status": "error", "message": "..." }` | 400 (บางกรณี 500) |
+    | ล้มเหลวจากธนาคาร | `{ "error": "...", "details": ... }` | 500 (OTP not found = 400) |
+    | ล้มเหลวจาก middleware | `{ "error": "..." }` | 400 / 401 / 403 / 500 |
+    | ระบบผิดพลาด | `{ "error": "Internal Server Error" }` | 500 |
+
+    **วิธีเช็ค:** สำเร็จก็ต่อเมื่อ HTTP 200 **และ** `status === "success"`
+    นอกนั้นถือว่าล้มเหลว ข้อความ error อยู่ใน `message` หรือ `error`
+# คำอธิบายฟิลด์ที่แสดงเป็น // comment ใน body (public/body-comments.js ใส่ให้ในหน้า docs, index.js ลบออกก่อนส่งคำขอ)
+# fields = ค่ากลางตามชื่อฟิลด์ | overrides = เฉพาะ endpoint ("<bank>/<endpoint>" หรือ "<bank>/*") ระบุด้วย path เช่น data.amount
+x-body-comments:
+  fields:
+    account: บัญชีธนาคารที่ใช้ทำรายการ
+    maker: user ผู้อนุมัติ (maker) – Gmail ของ user นี้ใช้รับ OTP
+    companyCode: รหัสบริษัท
+    username: ชื่อผู้ใช้สำหรับ login ธนาคาร
+    password: รหัสผ่านสำหรับ login ธนาคาร
+    bankAccount: เลขบัญชีธนาคาร
+    page: หน้าที่ต้องการ (เริ่มที่ 1)
+    credentialsObj: เนื้อหาไฟล์ credentials.json จาก Google Cloud (OAuth client แบบ Desktop app)
+    installed: ข้อมูล OAuth client
+    auth_uri: URL ขออนุญาตของ Google
+    client_id: Client ID
+    token_uri: URL ขอ token ของ Google
+    project_id: ชื่อโปรเจกต์ใน Google Cloud
+    client_secret: Client secret
+    redirect_uris: Redirect URI (เช่น http://localhost)
+    auth_provider_x509_cert_url: URL ใบรับรองของ Google
+    data: ข้อมูลของรายการ
+    code: code ที่ได้จาก Google หลังกดอนุญาต (ได้จากขั้น getGmailUrl)
+    accountTranferTo: เลขบัญชีปลายทาง
+    bankCode: รหัสธนาคารปลายทาง 3 หลัก (เช่น 004 = กสิกรไทย, 014 = ไทยพาณิชย์)
+    amount: จำนวนเงิน (บาท)
+    transferOrderId: เลขรายการโอนของ KTB (ได้จาก response ของ tranfer)
+    referenceId: เลขอ้างอิงรายการโอน (ได้จาก response ของ tranfer)
+  overrides:
+    ktb/getBalance: { account.bankAccount: เลขบัญชีที่ต้องการดูยอด }
+    ktb/getStatement: { account.bankAccount: เลขบัญชีที่ต้องการดูรายการ }
+    ktb/getName: { data: บัญชีปลายทางที่ต้องการตรวจชื่อ }
+    ktb/tranferNormal: { data: "รายการโอน (ใส่ได้หลายรายการ)" }
+    ktb/tranferNormalDetail: { data: รายการที่ต้องการดูรายละเอียด }
+    ktb/confirmGmailUrl: { data: ข้อมูลยืนยันจาก Google }
+    scb/*:
+      account.credentialsObj: ไม่บังคับ – ระบบไม่ได้ใช้ (ใช้ของ maker)
+    scb/getGmailUrl: { maker.credentialsObj: "เนื้อหาไฟล์ credentials.json ของ Gmail ที่รับ OTP ของ maker" }
+    scb/confirmGmailUrl: { data: ข้อมูลยืนยันจาก Google }
+    scb/getBalance: { account.bankAccount: เลขบัญชีที่ต้องการดูยอด }
+    scb/getStatement: { account.bankAccount: เลขบัญชีที่ต้องการดูรายการ }
+    scb/getName:
+      data: บัญชีปลายทางที่ต้องการตรวจชื่อ
+      data.amount: ไม่บังคับ – getName ไม่ได้ใช้
+      maker: ไม่บังคับ – getName ไม่ได้ใช้
+    scb/tranfer:
+      data: "รายการโอน (ใส่ได้หลายรายการ ห้ามบัญชีปลายทางซ้ำ)"
+      account.bankAccount: เลขบัญชีต้นทาง
+      maker.bankAccount: เลขบัญชีของ maker
+    scb/checkDetail:
+      data: "รายการที่ต้องการตรวจสถานะ (ใส่ได้หลายรายการ)"
+      maker.credentialsObj: ไม่บังคับ – checkDetail ไม่ได้ใช้
+      maker.bankAccount: "ไม่บังคับ – แนะนำให้ส่ง (กันการ login ซ้อน)"
+servers:
+  - url: http://203.172.89.145:3000/api/v1
+    description: KTB server
+tags:
+  - name: System
+  - name: KTB / Gmail
+    description: |
+      ธนาคารกรุงไทย – เชื่อม Gmail เพื่อให้ระบบอ่าน OTP อัตโนมัติ (ทำครั้งแรกครั้งเดียวต่อ token)
+      1. `getGmailUrl` → ได้ลิงก์ Google ไปเปิดในเบราว์เซอร์แล้วกดอนุญาต
+      2. Google redirect ไปที่ `redirect_uris[0]` พร้อม `?code=...` → คัดลอกค่า `code`
+      3. `confirmGmailUrl` ส่ง `code` นั้นมา → ระบบบันทึกสิทธิ์อ่าน Gmail ไว้ให้
+  - name: KTB / Request
+    description: |
+      ธนาคารกรุงไทย (KTB Corporate Online)
+
+      ทุก endpoint ต้องทำ **KTB / Gmail** ให้เสร็จก่อน – ระบบ login ให้อัตโนมัติเมื่อจำเป็น (อ่าน OTP จาก Gmail)
+  - name: SCB / Gmail
+    description: |
+      ธนาคารไทยพาณิชย์ – เชื่อม Gmail ของ **maker** (ผู้อนุมัติ) เพื่อให้ระบบอ่าน OTP ตอนอนุมัติการโอน
+      ใช้เฉพาะ `tranfer` (getBalance / getName / getStatement ไม่ต้องใช้ Gmail)
+  - name: SCB / Request
+    description: |
+      ธนาคารไทยพาณิชย์ (SCB Business Anywhere)
+
+      การโอนใช้ 2 user: `account` สร้างรายการ และ `maker` อนุมัติ
+paths:
+  /:
+    get:
+      tags: [System]
+      summary: ตรวจสอบว่า server ทำงานอยู่
+      security: []
+      responses:
+        "200":
+          description: Server ทำงานอยู่
+          content:
+            application/json:
+              example: { message: "🚀 Server is running!" }
+
+  # ============================ KTB ============================
+  /payment/ktb/getGmailUrl:
+    servers:
+      - url: http://203.172.89.145:3000/api/v1
+        description: KTB server
+    post:
+      tags: [KTB / Gmail]
+      security:
+        - ktbAuth: []
+      summary: getGmailUrl
+      operationId: ktbGetGmailUrl
+      description: |
+        **ขอ URL สำหรับอนุญาต Gmail (อ่าน OTP)**
+
+        สร้างลิงก์ Google OAuth (scope อ่าน Gmail, `access_type=offline`, `prompt=consent`)
+        จาก `credentialsObj.installed` ที่ส่งมา (ใช้ `redirect_uris[0]` เป็น redirect)
+
+        endpoint นี้ **ไม่บันทึกอะไรลง DB** – แค่คืน URL ให้นำไปเปิดในเบราว์เซอร์
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [account]
+              properties:
+                account: { $ref: "#/components/schemas/KtbAccountGmail" }
+            example:
+              account:
+                companyCode: ""
+                username: ""
+                password: ""
+                bankAccount: ""
+                credentialsObj:
+                  installed:
+                    auth_uri: ""
+                    client_id: ""
+                    token_uri: ""
+                    project_id: ""
+                    client_secret: ""
+                    redirect_uris: [""]
+                    auth_provider_x509_cert_url: ""
+      responses:
+        "200": { $ref: "#/components/responses/GmailUrl" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/GmailError" }
+
+  /payment/ktb/confirmGmailUrl:
+    servers:
+      - url: http://203.172.89.145:3000/api/v1
+        description: KTB server
+    post:
+      tags: [KTB / Gmail]
+      security:
+        - ktbAuth: []
+      summary: confirmGmail
+      operationId: ktbConfirmGmail
+      description: |
+        **ยืนยัน code จาก Google และบันทึก Google token**
+
+        นำ `code` ที่ได้หลังกดอนุญาตไปแลก Google token แล้วบันทึกไว้กับ token (Bearer) ที่เรียก
+
+        หลังเรียก endpoint นี้ ครั้งถัดไปที่เรียก endpoint ของ KTB ระบบจะ login ธนาคารใหม่
+
+        `code` ใช้ได้ครั้งเดียวและหมดอายุเร็ว ถ้าใช้ซ้ำ / หมดอายุ จะได้ `500 Internal Server Error`
+        ให้เรียก `getGmailUrl` ใหม่
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [account, data]
+              properties:
+                account: { $ref: "#/components/schemas/KtbAccountGmail" }
+                data: { $ref: "#/components/schemas/GoogleCode" }
+            example:
+              account:
+                companyCode: ""
+                username: ""
+                password: ""
+                bankAccount: ""
+                credentialsObj:
+                  installed:
+                    auth_uri: ""
+                    client_id: ""
+                    token_uri: ""
+                    project_id: ""
+                    client_secret: ""
+                    redirect_uris: [""]
+                    auth_provider_x509_cert_url: ""
+              data:
+                code: ""
+      responses:
+        "200": { $ref: "#/components/responses/GmailConfirmed" }
+        "400":
+          description: ข้อมูลไม่ครบ หรือหา payment ของ token ไม่เจอ
+          content:
+            application/json:
+              examples:
+                missingField:
+                  summary: ไม่ได้ส่ง credentialsObj หรือ code
+                  value: { status: error, message: "credentialsObj is required and must include installed field" }
+                missingContext:
+                  summary: middleware ไม่ได้แนบ localPayment
+                  value: { status: error, message: "Missing localPayment context" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/GmailError" }
+
+  /payment/ktb/getBalance:
+    servers:
+      - url: http://203.172.89.145:3000/api/v1
+        description: KTB server
+    post:
+      tags: [KTB / Request]
+      security:
+        - ktbAuth: []
+      summary: getBalance – ดูยอดเงินคงเหลือ
+      description: |
+        คืนข้อมูลบัญชีจาก KTB (`/account/dashboard`) **รายการแรก (`accounts[0]`)**
+
+        ⚠️ ระบบไม่ได้กรองตาม `bankAccount` – ถ้า user มีหลายบัญชี CASA จะได้บัญชีแรกที่ KTB ส่งมาเสมอ
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [account]
+              properties:
+                account: { $ref: "#/components/schemas/KtbAccount" }
+            example:
+              account:
+                companyCode: ""
+                username: ""
+                password: ""
+                bankAccount: ""
+                credentialsObj:
+                  installed:
+                    auth_uri: ""
+                    client_id: ""
+                    token_uri: ""
+                    project_id: ""
+                    client_secret: ""
+                    redirect_uris: [""]
+                    auth_provider_x509_cert_url: ""
+      responses:
+        "200":
+          description: สำเร็จ – `data` คือ object บัญชีจาก KTB (field ตามที่ KTB ส่งมา)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: success }
+                  data: { type: object, description: "accounts[0] จาก KTB /account/dashboard" }
+        "400": { $ref: "#/components/responses/KtbBadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/KtbError" }
+
+  /payment/ktb/getStatement:
+    servers:
+      - url: http://203.172.89.145:3000/api/v1
+        description: KTB server
+    post:
+      tags: [KTB / Request]
+      security:
+        - ktbAuth: []
+      summary: getStatement – ดู Statement ล่าสุด (สูงสุด 100 รายการ)
+      description: |
+        ดึงรายการเดินบัญชี (CASA) ของบัญชีแรกจาก `/account/statement-accounts`
+
+        - ดึง 2 หน้า (pageNumber 0 และ 1) หน้าละ 50 → **สูงสุด 100 รายการ**
+        - ตัดรายการซ้ำด้วย `transactionRefId`
+        - ไม่มีพารามิเตอร์ช่วงวันที่ / หน้า
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [account]
+              properties:
+                account: { $ref: "#/components/schemas/KtbAccount" }
+            example:
+              account:
+                companyCode: ""
+                username: ""
+                password: ""
+                bankAccount: ""
+                credentialsObj:
+                  installed:
+                    auth_uri: ""
+                    client_id: ""
+                    token_uri: ""
+                    project_id: ""
+                    client_secret: ""
+                    redirect_uris: [""]
+                    auth_provider_x509_cert_url: ""
+      responses:
+        "200":
+          description: สำเร็จ – `data` เป็น array ของรายการ (field ตามที่ KTB ส่งมา ใน `content[]`)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: success }
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        transactionRefId: { type: string, description: ใช้เป็น key ตัดรายการซ้ำ }
+        "400": { $ref: "#/components/responses/KtbBadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/KtbError" }
+
+  /payment/ktb/getName:
+    servers:
+      - url: http://203.172.89.145:3000/api/v1
+        description: KTB server
+    post:
+      tags: [KTB / Request]
+      security:
+        - ktbAuth: []
+      summary: getName – ตรวจชื่อบัญชีปลายทาง
+      description: |
+        ค้นหาชื่อเจ้าของบัญชีปลายทาง (KTB payee lookup) โดยใช้บัญชีแรกของ user เป็นบัญชีต้นทาง
+
+        ชื่อภาษาไทยอยู่ที่ `data.nameTh` (field เดียวกับที่ระบบใช้ตอนโอนเงิน)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [account, data]
+              properties:
+                account: { $ref: "#/components/schemas/KtbAccount" }
+                data: { $ref: "#/components/schemas/AccountTarget" }
+            example:
+              account:
+                companyCode: ""
+                username: ""
+                password: ""
+                bankAccount: ""
+                credentialsObj:
+                  installed:
+                    auth_uri: ""
+                    client_id: ""
+                    token_uri: ""
+                    project_id: ""
+                    client_secret: ""
+                    redirect_uris: [""]
+                    auth_provider_x509_cert_url: ""
+              data:
+                accountTranferTo: ""
+                bankCode: ""
+      responses:
+        "200":
+          description: สำเร็จ
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: success }
+                  data:
+                    type: object
+                    description: ข้อมูลผู้รับจาก KTB (field อื่นตามที่ KTB ส่งมา)
+                    properties:
+                      nameTh: { type: string, example: "นาย ทดสอบ ระบบ" }
+        "400": { $ref: "#/components/responses/KtbBadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/KtbError" }
+
+  /payment/ktb/tranferNormal:
+    servers:
+      - url: http://203.172.89.145:3000/api/v1
+        description: KTB server
+    post:
+      tags: [KTB / Request]
+      security:
+        - ktbAuth: []
+      summary: tranfer – โอนเงิน (Transfer Order + OTP อัตโนมัติ)
+      description: |
+        โอนเงินไปยังบัญชีปลายทาง 1 รายการหรือหลายรายการ (รวมเป็น Transfer Order เดียว)
+
+        **ขั้นตอนที่ระบบทำ**
+        1. ตรวจว่า `availableBalance` ≥ ผลรวม `amount` ทุกรายการ
+        2. ตรวจชื่อปลายทางแต่ละรายการ แล้วสร้าง Transfer Order (วันที่โอน = วันนี้ เวลาไทย)
+           – `bankCode` = `006` (KTB) ใช้ `TRANSFER_3_PARTY` ธนาคารอื่นใช้ `TRANSFER_OTHER_BANK`
+        3. ขอ OTP ทาง Email → **รอ 10 วินาที** → อ่าน OTP จาก Gmail → ยืนยัน
+        4. รอ 1 วินาที แล้วคืนรายละเอียดรายการ (เหมือน `tranferDetail`)
+
+        ⏱ ใช้เวลาอย่างน้อย ~15 วินาที (มากกว่านี้ถ้าต้อง login ใหม่) – ตั้ง timeout ฝั่ง client ให้เผื่อ
+
+        ⚠️ **อย่า retry อัตโนมัติเมื่อได้ 500** – ถ้า error เกิดหลังขั้นยืนยัน (เช่น ดึงรายละเอียดไม่สำเร็จ)
+        เงินอาจถูกโอนไปแล้ว ให้ตรวจด้วย `getStatement` ก่อนโอนซ้ำ
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [account, data]
+              properties:
+                account: { $ref: "#/components/schemas/KtbAccount" }
+                data:
+                  type: array
+                  minItems: 1
+                  items: { $ref: "#/components/schemas/TransferItem" }
+            example:
+              account:
+                companyCode: ""
+                username: ""
+                password: ""
+                bankAccount: ""
+                credentialsObj:
+                  installed:
+                    auth_uri: ""
+                    client_id: ""
+                    token_uri: ""
+                    project_id: ""
+                    client_secret: ""
+                    redirect_uris: [""]
+                    auth_provider_x509_cert_url: ""
+              data:
+                - accountTranferTo: ""
+                  bankCode: ""
+                  amount: 0
+      responses:
+        "200":
+          description: โอนสำเร็จ – `data` คือรายละเอียดรายการจาก KTB (`/instructions/{transferOrderId}`)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: success }
+                  data: { type: object, description: รายละเอียดรายการโอนจาก KTB }
+        "400": { $ref: "#/components/responses/KtbBadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500":
+          description: |
+            โอนไม่สำเร็จ – `details` มาจาก service (`{ status, error }`)
+            ยอดเงินไม่พอก็ได้ 500 เช่นกัน (`details.status` = 400)
+          content:
+            application/json:
+              examples:
+                balance:
+                  summary: ยอดเงินไม่พอ
+                  value: { error: "Failed to fetch TranferServices", details: { status: 400, error: "Please check your balance." } }
+                otp:
+                  summary: หา OTP ใน Gmail ไม่เจอ
+                  value: { error: "Failed to fetch TranferServices", details: { status: 500, error: "OTP not found in Gmail. Please try again form tranfer ..." } }
+                internal:
+                  summary: login ไม่ผ่าน / error ภายใน
+                  value: { error: "Internal Server Error" }
+
+  /payment/ktb/tranferNormalDetail:
+    servers:
+      - url: http://203.172.89.145:3000/api/v1
+        description: KTB server
+    post:
+      tags: [KTB / Request]
+      security:
+        - ktbAuth: []
+      summary: tranferDetail – ดูรายละเอียด / สถานะรายการโอน
+      description: |
+        ดึงรายละเอียดรายการโอนจาก KTB (`/instructions/{transferOrderId}`)
+        ใช้ตรวจสถานะรายการที่โอนไปแล้ว
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [account, data]
+              properties:
+                account: { $ref: "#/components/schemas/KtbAccount" }
+                data:
+                  type: object
+                  required: [transferOrderId]
+                  properties:
+                    transferOrderId: { type: string, example: "TO2026122300001" }
+            example:
+              account:
+                companyCode: ""
+                username: ""
+                password: ""
+                bankAccount: ""
+                credentialsObj:
+                  installed:
+                    auth_uri: ""
+                    client_id: ""
+                    token_uri: ""
+                    project_id: ""
+                    client_secret: ""
+                    redirect_uris: [""]
+                    auth_provider_x509_cert_url: ""
+              data:
+                transferOrderId: ""
+      responses:
+        "200":
+          description: สำเร็จ – `data` คือรายละเอียดรายการจาก KTB
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: success }
+                  data: { type: object }
+        "400": { $ref: "#/components/responses/KtbBadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/KtbError" }
+
+  # ============================ SCB ============================
+  /payment/scb/getGmailUrl:
+    servers:
+      - url: http://143.198.81.200:3000/api/v1
+        description: SCB server
+    post:
+      tags: [SCB / Gmail]
+      security:
+        - scbAuth: []
+      summary: getGmailUrl
+      operationId: scbGetGmailUrl
+      description: |
+        **ขอ URL สำหรับอนุญาต Gmail ของ maker**
+
+        SCB อ่าน OTP จาก Gmail ของ **maker** (ผู้อนุมัติ) จึงส่ง `credentialsObj` ไว้ใน `maker`
+        endpoint นี้ไม่บันทึกอะไรลง DB
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [maker]
+              properties:
+                maker:
+                  type: object
+                  required: [credentialsObj]
+                  properties:
+                    credentialsObj: { $ref: "#/components/schemas/GoogleCredentials" }
+            example:
+              maker:
+                credentialsObj:
+                  installed:
+                    auth_uri: ""
+                    client_id: ""
+                    token_uri: ""
+                    project_id: ""
+                    client_secret: ""
+                    redirect_uris: [""]
+                    auth_provider_x509_cert_url: ""
+      responses:
+        "200": { $ref: "#/components/responses/GmailUrl" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/GmailError" }
+
+  /payment/scb/confirmGmailUrl:
+    servers:
+      - url: http://143.198.81.200:3000/api/v1
+        description: SCB server
+    post:
+      tags: [SCB / Gmail]
+      security:
+        - scbAuth: []
+      summary: confirmGmail
+      operationId: scbConfirmGmail
+      description: |
+        **ยืนยัน code จาก Google และบันทึก Google token ของ maker**
+
+        หลังเรียก endpoint นี้ ครั้งถัดไปที่เรียก endpoint ของ SCB ระบบจะ login ธนาคารใหม่
+
+        `code` ใช้ได้ครั้งเดียว ถ้าใช้ซ้ำ / หมดอายุ จะได้ `500 Internal Server Error` ให้เรียก `getGmailUrl` ใหม่
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [maker, data]
+              properties:
+                maker:
+                  type: object
+                  required: [credentialsObj]
+                  properties:
+                    credentialsObj: { $ref: "#/components/schemas/GoogleCredentials" }
+                data: { $ref: "#/components/schemas/GoogleCode" }
+            example:
+              maker:
+                credentialsObj:
+                  installed:
+                    auth_uri: ""
+                    client_id: ""
+                    token_uri: ""
+                    project_id: ""
+                    client_secret: ""
+                    redirect_uris: [""]
+                    auth_provider_x509_cert_url: ""
+              data:
+                code: ""
+      responses:
+        "200": { $ref: "#/components/responses/GmailConfirmed" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/GmailError" }
+
+  /payment/scb/getBalance:
+    servers:
+      - url: http://143.198.81.200:3000/api/v1
+        description: SCB server
+    post:
+      tags: [SCB / Request]
+      security:
+        - scbAuth: []
+      summary: getBalance – ดูยอดเงินคงเหลือ
+      description: |
+        login ด้วย `account` แล้วคืนข้อมูลของบัญชีที่ **`accountNumber` ตรงกับ `bankAccount`** จาก `accountList` ของ SCB
+        ไม่ต้องเชื่อม Gmail ก่อน
+
+        ถ้าไม่มีบัญชีที่ตรงกับ `bankAccount` จะได้ `200` แต่ **ไม่มี field `data`** – ตรวจเลขบัญชีให้ถูกต้อง
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [account]
+              properties:
+                account:
+                  type: object
+                  required: [username, password, bankAccount]
+                  properties:
+                    username: { type: string, example: "user01" }
+                    password: { type: string, format: password, example: "********" }
+                    bankAccount: { type: string, example: "1234567890", description: เลขบัญชีที่ต้องการดูยอด (ตรงกับ accountNumber ใน SCB) }
+                    credentialsObj:
+                      allOf:
+                        - $ref: "#/components/schemas/GoogleCredentials"
+                      description: ไม่บังคับ – ส่งมาได้เพื่อให้ body รูปแบบเดียวกับ KTB (ระบบใช้ credentialsObj ของ `maker` เท่านั้น)
+            example:
+              account:
+                username: ""
+                password: ""
+                bankAccount: ""
+                credentialsObj:
+                  installed:
+                    auth_uri: ""
+                    client_id: ""
+                    token_uri: ""
+                    project_id: ""
+                    client_secret: ""
+                    redirect_uris: [""]
+                    auth_provider_x509_cert_url: ""
+      responses:
+        "200":
+          description: สำเร็จ – `data` คือข้อมูลบัญชีจาก `accountList` ของ SCB ที่ตรงกับ `bankAccount`
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: success }
+                  data:
+                    type: object
+                    description: บัญชีจาก SCB (field อื่นตามที่ SCB ส่งมา)
+                    properties:
+                      accountNumber: { type: string, example: "1234567890" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500":
+          description: ไม่สำเร็จ
+          content:
+            application/json:
+              examples:
+                bank:
+                  summary: "ธนาคารตอบ error"
+                  value: { error: "Failed to fetch account balance", details: "..." }
+                internal:
+                  summary: "error ภายใน / ส่งข้อมูลไม่ครบ"
+                  value: { error: "Internal Server Error" }
+
+  /payment/scb/getStatement:
+    servers:
+      - url: http://143.198.81.200:3000/api/v1
+        description: SCB server
+    post:
+      tags: [SCB / Request]
+      security:
+        - scbAuth: []
+      summary: getStatement – ดูรายการเดินบัญชี (เมื่อวาน–วันนี้)
+      description: |
+        login ด้วย `account` แล้วดึงรายการเดินบัญชีของ `bankAccount` จาก SCB
+
+        - ช่วงวันที่ = **เมื่อวาน ถึง วันนี้** (เวลาไทย, `statementType=INTRADAY`)
+          - หลัง 23:00 ขยายถึงวันพรุ่งนี้
+          - 00:00–03:00 ดึงรายการแบบ HISTORICAL ของเมื่อวานมารวมด้วย
+        - ดึงทีละ **1 หน้า** เริ่มที่ `page` (ไม่ส่ง = หน้า 1) – ถ้าหน้านั้นไม่มีข้อมูลจะได้ array ว่าง
+        - ถ้า SCB ตอบ code `1899` ระบบ login ใหม่แล้วลองอีกครั้งให้อัตโนมัติ
+        - ไม่ต้องเชื่อม Gmail ก่อน
+
+        `data` คือ `transactionDetails` จาก SCB รวมกันเป็น array เดียว
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [account]
+              properties:
+                account:
+                  type: object
+                  required: [username, password, bankAccount]
+                  properties:
+                    username: { type: string, example: "user01" }
+                    password: { type: string, format: password, example: "********" }
+                    bankAccount: { type: string, example: "1234567890", description: เลขบัญชีที่ต้องการดูรายการ }
+                    credentialsObj:
+                      allOf:
+                        - $ref: "#/components/schemas/GoogleCredentials"
+                      description: ไม่บังคับ – ส่งมาได้เพื่อให้ body รูปแบบเดียวกับ KTB (ระบบใช้ credentialsObj ของ `maker` เท่านั้น)
+                    page: { type: integer, minimum: 1, default: 1, example: 1, description: หน้าที่ต้องการ (เริ่มที่ 1) }
+            example:
+              account:
+                username: ""
+                password: ""
+                bankAccount: ""
+                page: 1
+                credentialsObj:
+                  installed:
+                    auth_uri: ""
+                    client_id: ""
+                    token_uri: ""
+                    project_id: ""
+                    client_secret: ""
+                    redirect_uris: [""]
+                    auth_provider_x509_cert_url: ""
+      responses:
+        "200":
+          description: สำเร็จ
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: success }
+                  data: { type: array, items: { type: object }, description: transactionDetails จาก SCB }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500":
+          description: ไม่สำเร็จ
+          content:
+            application/json:
+              examples:
+                login:
+                  summary: "login ไม่ผ่าน"
+                  value: { error: "Failed to login", details: "..." }
+                bank:
+                  summary: "ธนาคารตอบ error"
+                  value: { error: "Failed to fetch getStatement", details: "..." }
+                internal:
+                  summary: "error ภายใน / ส่งข้อมูลไม่ครบ"
+                  value: { error: "Internal Server Error" }
+
+  /payment/scb/getName:
+    servers:
+      - url: http://143.198.81.200:3000/api/v1
+        description: SCB server
+    post:
+      tags: [SCB / Request]
+      security:
+        - scbAuth: []
+      summary: getName – ตรวจชื่อบัญชีปลายทาง
+      description: |
+        login ด้วย `account` แล้วตรวจชื่อเจ้าของบัญชีปลายทางผ่าน SCB (เพิ่มผู้รับลงใน draft การโอนแล้วคืนผลตรวจ)
+
+        - `accountTranferTo` ใส่ `-` มาได้ ระบบตัดออกให้
+        - ไม่ต้องเชื่อม Gmail ก่อน
+        - `maker` และ `data.amount` ไม่บังคับ (ระบบไม่ได้ใช้)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [account, data]
+              properties:
+                account:
+                  type: object
+                  required: [username, password, bankAccount]
+                  properties:
+                    username: { type: string, example: "user01" }
+                    password: { type: string, format: password, example: "********" }
+                    bankAccount: { type: string, example: "1234567890", description: เลขบัญชีของ user นี้ (ใช้กันการ login ซ้อน) }
+                    credentialsObj:
+                      allOf:
+                        - $ref: "#/components/schemas/GoogleCredentials"
+                      description: ไม่บังคับ – ส่งมาได้เพื่อให้ body รูปแบบเดียวกับ KTB (ระบบไม่ได้ใช้)
+                data:
+                  allOf:
+                    - $ref: "#/components/schemas/AccountTarget"
+                    - type: object
+                      properties:
+                        amount: { type: string, example: "1.00", description: ไม่บังคับ – getName ไม่ได้ใช้ }
+                maker:
+                  allOf:
+                    - $ref: "#/components/schemas/ScbMaker"
+                  description: ไม่บังคับ – getName ไม่ได้ใช้ (ส่งมาได้เพื่อให้ body รูปแบบเดียวกับ tranfer)
+            example:
+              account:
+                username: ""
+                password: ""
+                bankAccount: ""
+                credentialsObj:
+                  installed:
+                    auth_uri: ""
+                    client_id: ""
+                    token_uri: ""
+                    project_id: ""
+                    client_secret: ""
+                    redirect_uris: [""]
+                    auth_provider_x509_cert_url: ""
+              data:
+                accountTranferTo: ""
+                bankCode: ""
+                amount: ""
+              maker:
+                username: ""
+                password: ""
+                bankAccount: ""
+                credentialsObj:
+                  installed:
+                    auth_uri: ""
+                    client_id: ""
+                    token_uri: ""
+                    project_id: ""
+                    client_secret: ""
+                    redirect_uris: [""]
+                    auth_provider_x509_cert_url: ""
+      responses:
+        "200":
+          description: สำเร็จ – `data` คือผลตรวจผู้รับจาก SCB
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: success }
+                  data: { type: object }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500":
+          description: ไม่สำเร็จ
+          content:
+            application/json:
+              examples:
+                login:
+                  summary: "login ไม่ผ่าน"
+                  value: { error: "Failed to login", details: "..." }
+                bank:
+                  summary: "ตรวจชื่อไม่สำเร็จ / SCB ตอบ error"
+                  value: { error: "Failed to fetch account getName", details: "..." }
+                internal:
+                  summary: "error ภายใน / ส่งข้อมูลไม่ครบ"
+                  value: { error: "Internal Server Error" }
+
+  /payment/scb/tranfer:
+    servers:
+      - url: http://143.198.81.200:3000/api/v1
+        description: SCB server
+    post:
+      tags: [SCB / Request]
+      security:
+        - scbAuth: []
+      summary: tranfer – โอนเงิน (account สร้างรายการ → maker อนุมัติ)
+      description: |
+        ต้องทำ **SCB / Gmail** (`confirmGmail`) ของ maker ให้เสร็จก่อน เพราะ OTP ส่งไปที่ Gmail ของ maker
+
+        **ขั้นตอนที่ระบบทำ**
+        1. `account` login → สร้าง draft → เพิ่มผู้รับทุกรายการใน `data` → ใส่ยอดเงิน → submit (รออนุมัติ)
+        2. `maker` login → **รอ 15 วินาที** → ดึงรายการรออนุมัติ แล้วเลือกเฉพาะรายการที่สร้างในขั้นที่ 1
+           → ขอ OTP ทาง Email → อ่าน OTP จาก Gmail ของ maker (ลองทุก 20 วินาที สูงสุด 14 ครั้ง) → อนุมัติ
+        3. **รอ 10 วินาที** แล้วตรวจสถานะทุกรายการที่อนุมัติ
+
+        ⏱ ใช้เวลาประมาณ 30 วินาที และนานสุดราว 5–6 นาทีถ้า OTP มาช้า – ตั้ง timeout ฝั่ง client อย่างน้อย **10 นาที**
+
+        ⚠️ **อย่า retry อัตโนมัติ** – ถ้าล้มหลังขั้น submit รายการอาจค้างรออนุมัติหรือโอนไปแล้ว
+        ให้ตรวจใน SCB (หรือเรียก `checkDetail`) ก่อนส่งซ้ำ
+
+        ⚠️ ห้ามส่งบัญชีปลายทางเดียวกันซ้ำในคำขอเดียว – ยอดเงินถูกจับคู่ด้วย `accountTranferTo`
+        รายการซ้ำจะได้ยอดของรายการแรก
+
+        ℹ️ คำขอโอนของ `account.bankAccount` เดียวกันจะถูกทำทีละคำขอ (คำขอถัดไปรอจนคำขอก่อนเสร็จ)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [account, maker, data]
+              properties:
+                account: { $ref: "#/components/schemas/ScbAccount" }
+                maker:
+                  allOf:
+                    - $ref: "#/components/schemas/ScbMaker"
+                    - type: object
+                      required: [bankAccount]
+                data:
+                  type: array
+                  minItems: 1
+                  items: { $ref: "#/components/schemas/ScbTransferItem" }
+            example:
+              account:
+                username: ""
+                password: ""
+                bankAccount: ""
+                credentialsObj:
+                  installed:
+                    auth_uri: ""
+                    client_id: ""
+                    token_uri: ""
+                    project_id: ""
+                    client_secret: ""
+                    redirect_uris: [""]
+                    auth_provider_x509_cert_url: ""
+              data:
+                - accountTranferTo: ""
+                  bankCode: ""
+                  amount: ""
+              maker:
+                username: ""
+                password: ""
+                bankAccount: ""
+                credentialsObj:
+                  installed:
+                    auth_uri: ""
+                    client_id: ""
+                    token_uri: ""
+                    project_id: ""
+                    client_secret: ""
+                    redirect_uris: [""]
+                    auth_provider_x509_cert_url: ""
+      responses:
+        "200":
+          description: โอนสำเร็จ
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: success }
+                  data:
+                    type: object
+                    properties:
+                      created: { type: object, description: ผล submit รายการจาก SCB (ฝั่ง account) }
+                      confirmed:
+                        type: object
+                        description: ผลอนุมัติจาก SCB (ฝั่ง maker)
+                        properties:
+                          detail:
+                            type: array
+                            description: รายการที่ maker อนุมัติในครั้งนี้
+                            items:
+                              type: object
+                              properties:
+                                referenceId: { type: string, example: "TRANSFERffec20af618045d685514a72a0a07120" }
+                                function: { type: string, example: TRANSFER }
+                                transactionType: { type: string, example: ON_SCREEN }
+                                totalAmount: { type: string, example: "1.00" }
+                                totalAmountCurrencyCode: { type: string, example: THB }
+                      check:
+                        type: array
+                        description: สถานะของแต่ละรายการหลังอนุมัติ (ตามลำดับ `confirmed.detail`)
+                        items: { type: object }
+        "400":
+          description: อนุมัติไม่สำเร็จ – ไม่พบ OTP ใน Gmail ของ maker หรือไม่มี Google token
+          content:
+            application/json:
+              examples:
+                otp:
+                  summary: ไม่พบ OTP (รายการถูก submit แล้ว อาจค้างรออนุมัติ)
+                  value: { error: "OTP not found", details: { status: 400, error: "OTP not found after 12 attempts" } }
+                googleToken:
+                  summary: ไม่มี Google token ของ maker – ทำ confirmGmail ใหม่
+                  value: { status: error, message: "googleAccessToken is missing" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500":
+          description: |
+            ไม่สำเร็จ – ดูจาก `details` ว่าล้มที่ขั้นไหน
+            (ถ้าล้มหลังขั้น submit รายการอาจค้างรออนุมัติหรือโอนไปแล้ว)
+          content:
+            application/json:
+              examples:
+                login:
+                  summary: account login ไม่ผ่าน
+                  value: { error: "Internal Server Error", details: "login failed" }
+                transfer:
+                  summary: สร้าง / submit รายการไม่ผ่าน
+                  value: { error: "Internal Server Error", details: "transfer failed" }
+                makerLogin:
+                  summary: maker login ไม่ผ่าน (รายการถูก submit แล้ว)
+                  value: { error: "Internal Server Error", details: "login maker failed" }
+                confirm:
+                  summary: อนุมัติไม่ผ่าน (รายการถูก submit แล้ว)
+                  value: { error: "Internal Server Error", details: "confirm failed" }
+                check:
+                  summary: อนุมัติแล้วแต่ตรวจสถานะไม่ผ่าน (เงินอาจถูกโอนแล้ว)
+                  value: { error: "Internal Server Error", details: "check detail failed" }
+
+  /payment/scb/checkDetail:
+    servers:
+      - url: http://143.198.81.200:3000/api/v1
+        description: SCB server
+    post:
+      tags: [SCB / Request]
+      security:
+        - scbAuth: []
+      summary: checkDetail – ตรวจสถานะรายการโอน
+      description: |
+        login ด้วย **maker** แล้วค้นหาสถานะรายการโอนทีละ `referenceId` (SCB `tasks/inquiry`, ค้นด้วย `TRANSACTION_ID`)
+
+        - `referenceId` ได้จาก response ของ `tranfer` (`confirmed.detail[].referenceId`) หรือหน้า SCB Business Anywhere
+        - ถ้ารายการใดค้นไม่สำเร็จ จะหยุดและตอบ error ทันที (ไม่คืนผลของรายการที่สำเร็จก่อนหน้า)
+        - ไม่ใช้ `account` และ `maker.credentialsObj`
+
+        ⚠️ หลังเรียก endpoint นี้ ถ้าจะโอนเงินต่อ ต้องทำ `confirmGmail` ของ SCB ใหม่ก่อน
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [maker, data]
+              properties:
+                maker:
+                  type: object
+                  required: [username, password]
+                  properties:
+                    username: { type: string, example: "maker01" }
+                    password: { type: string, format: password, example: "********" }
+                    bankAccount: { type: string, example: "1234567890", description: "ไม่บังคับ – ใช้เป็น key กันการ login ซ้อนของ maker (แนะนำให้ส่ง)" }
+                    credentialsObj:
+                      allOf:
+                        - $ref: "#/components/schemas/GoogleCredentials"
+                      description: ไม่บังคับ – ส่งมาได้เพื่อให้ body รูปแบบเดียวกับ KTB (checkDetail ไม่ได้ใช้)
+                data:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    required: [referenceId]
+                    properties:
+                      referenceId: { type: string, example: "TRANSFERffec20af618045d685514a72a0a07120" }
+            example:
+              maker:
+                username: ""
+                password: ""
+                credentialsObj:
+                  installed:
+                    auth_uri: ""
+                    client_id: ""
+                    token_uri: ""
+                    project_id: ""
+                    client_secret: ""
+                    redirect_uris: [""]
+                    auth_provider_x509_cert_url: ""
+              data:
+                - referenceId: ""
+      responses:
+        "200":
+          description: สำเร็จ – `data` เป็น array ผลค้นหาของแต่ละ `referenceId` ตามลำดับที่ส่ง
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: success }
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        success: { type: boolean, example: true }
+                        data: { type: object, description: response จาก SCB tasks/inquiry }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500":
+          description: ไม่สำเร็จ
+          content:
+            application/json:
+              examples:
+                login:
+                  summary: maker login ไม่ผ่าน
+                  value: { error: "Failed to rawLogin", details: "..." }
+                check:
+                  summary: ค้นหารายการไม่สำเร็จ
+                  value: { error: "Failed to fetch check detail", details: "..." }
+                internal:
+                  summary: "error ภายใน / ส่งข้อมูลไม่ครบ"
+                  value: { error: "Internal Server Error" }
+
+components:
+  securitySchemes:
+    ktbAuth:
+      type: http
+      scheme: bearer
+      description: token สำหรับ endpoint ของ **KTB**
+    scbAuth:
+      type: http
+      scheme: bearer
+      description: token สำหรับ endpoint ของ **SCB**
+
+  schemas:
+    GoogleCredentials:
+      type: object
+      description: |
+        ไฟล์ OAuth client (credentials.json) จาก Google Cloud Console แบบ Desktop app
+        คัดลอกทั้งก้อนมาใส่ได้เลย – ระบบใช้แค่ `client_id`, `client_secret`, `redirect_uris`
+      required: [installed]
+      properties:
+        installed:
+          type: object
+          required: [client_id, client_secret, redirect_uris]
+          properties:
+            auth_uri: { type: string, example: "https://accounts.google.com/o/oauth2/auth", description: ไม่บังคับ (ระบบไม่ได้ใช้) }
+            client_id: { type: string, example: "xxxx.apps.googleusercontent.com" }
+            token_uri: { type: string, example: "https://oauth2.googleapis.com/token", description: ไม่บังคับ (ระบบไม่ได้ใช้) }
+            project_id: { type: string, example: "my-project-123456", description: ไม่บังคับ (ระบบไม่ได้ใช้) }
+            client_secret: { type: string, example: "GOCSPX-xxxx" }
+            redirect_uris:
+              type: array
+              minItems: 1
+              items: { type: string }
+              example: ["http://localhost"]
+              description: ระบบใช้ค่าแรก (`redirect_uris[0]`) เป็น redirect ของ Google – ถ้าไม่ส่งจะได้ 500
+            auth_provider_x509_cert_url: { type: string, example: "https://www.googleapis.com/oauth2/v1/certs", description: ไม่บังคับ (ระบบไม่ได้ใช้) }
+
+    GoogleCode:
+      type: object
+      required: [code]
+      properties:
+        code: { type: string, description: code ที่ Google ส่งกลับมาหลังกดอนุญาต, example: "4/0AX4XfWh..." }
+
+    KtbAccount:
+      type: object
+      description: บัญชีผู้ใช้ KTB Corporate Online
+      required: [companyCode, username, password, bankAccount, credentialsObj]
+      properties:
+        companyCode: { type: string, example: "COMP001", description: Company ID ที่ใช้ login KTB Corporate Online }
+        username: { type: string, example: "user01", description: User ID ที่ใช้ login }
+        password: { type: string, format: password, example: "********" }
+        bankAccount:
+          type: string
+          example: "1234567890"
+          description: |
+            เลขบัญชีของ user นี้ – **ห้ามเป็นค่าว่าง** (ส่ง `""` จะ login ไม่ผ่าน)
+            ใช้ระบุบัญชีใน log เท่านั้น: ยอดเงิน / statement / บัญชีต้นทางการโอน ใช้บัญชีแรกที่ KTB ส่งมาเสมอ
+        credentialsObj:
+          allOf:
+            - $ref: "#/components/schemas/GoogleCredentials"
+          description: ใช้อ่าน OTP จาก Gmail ตอน login ใหม่ และตอนยืนยันการโอน – ต้องเป็นชุดเดียวกับที่ใช้ทำ getGmailUrl / confirmGmail
+
+    KtbAccountGmail:
+      type: object
+      description: |
+        ส่ง account เดียวกับ endpoint อื่นของ KTB ได้เลย – endpoint Gmail ใช้แค่ `credentialsObj`
+        (field อื่นไม่บังคับ และไม่ถูกใช้)
+      required: [credentialsObj]
+      properties:
+        companyCode: { type: string, example: "COMP001" }
+        username: { type: string, example: "user01" }
+        password: { type: string, format: password, example: "********" }
+        bankAccount: { type: string, example: "1234567890" }
+        credentialsObj: { $ref: "#/components/schemas/GoogleCredentials" }
+
+    ScbAccount:
+      type: object
+      description: user SCB Business Anywhere ที่ใช้สร้างรายการ / ดูข้อมูล
+      required: [username, password]
+      properties:
+        username: { type: string, example: "user01" }
+        password: { type: string, format: password, example: "********" }
+        bankAccount: { type: string, example: "1234567890" }
+        credentialsObj:
+          allOf:
+            - $ref: "#/components/schemas/GoogleCredentials"
+          description: ไม่บังคับ – ส่งมาได้เพื่อให้ body รูปแบบเดียวกับ KTB (ระบบใช้ credentialsObj ของ `maker` เท่านั้น)
+
+    ScbMaker:
+      type: object
+      description: user SCB ที่มีสิทธิ์อนุมัติ (maker) – Gmail ของ user นี้ต้องรับ OTP ของ SCB
+      required: [username, password, credentialsObj]
+      properties:
+        username: { type: string, example: "maker01" }
+        password: { type: string, format: password, example: "********" }
+        bankAccount: { type: string, example: "1234567890", description: เลขบัญชี SCB (จำเป็นสำหรับ tranfer และ checkDetail) }
+        credentialsObj: { $ref: "#/components/schemas/GoogleCredentials" }
+
+    AccountTarget:
+      type: object
+      required: [accountTranferTo, bankCode]
+      properties:
+        accountTranferTo: { type: string, example: "9876543210", description: เลขบัญชีปลายทาง }
+        bankCode:
+          type: string
+          pattern: "^[0-9]{3}$"
+          example: "014"
+          description: |
+            รหัสธนาคารปลายทาง 3 หลัก
+            002 กรุงเทพ · 004 กสิกรไทย · 006 กรุงไทย · 008 เจพีมอร์แกน · 009 โอเวอร์ซี-ไชนีส · 011 ทีเอ็มบีธนชาต ·
+            014 ไทยพาณิชย์ · 017 ซิตี้แบงก์ · 018 ซูมิโตโม มิตซุย แบงกิ้ง · 020 สแตนดาร์ดชาร์เตอร์ต · 022 ซีไอเอ็มบี ·
+            023 อาร์ เอช บี · 024 ยูโอบี · 025 กรุงศรี · 026 เมกะ · 027 ธนาคารแห่งอเมริกา · 029 อินเดียน โอเวอร์ซีส์ ·
+            030 ออมสิน · 031 เอชเอสบีซี · 032 ดอยซ์แบงก์ · 033 อาคารสงเคราะห์ · 034 ธ.ก.ส. · 035 เอ็กซิมแบงก์ ·
+            039 มิซูโฮ · 045 บีเอ็นพี พารีบาส์ · 052 ธนาคารแห่งประเทศจีน · 066 อิสลาม · 067 ทิสโก้ ·
+            069 เกียรตินาคินภัทร · 070 ไอซีบีซี (ไทย) · 071 ไทยเครดิต · 073 แลนด์ แอนด์ เฮ้าส์ ·
+            080 ซูมิโตโม มิตซุย ทรัสต์ · 098 เอสเอ็มอีแบงก์
+
+    TransferItem:
+      allOf:
+        - $ref: "#/components/schemas/AccountTarget"
+        - type: object
+          required: [amount]
+          properties:
+            amount: { type: number, example: 100.5, description: จำนวนเงิน (บาท) }
+
+    ScbTransferItem:
+      allOf:
+        - $ref: "#/components/schemas/AccountTarget"
+        - type: object
+          required: [amount]
+          properties:
+            amount: { type: string, example: "1.00", description: "จำนวนเงิน (บาท) เช่น \"1.00\"" }
+
+  responses:
+    GmailUrl:
+      description: URL สำหรับเปิดเพื่ออนุญาต Gmail
+      content:
+        application/json:
+          example: { status: success, data: "https://accounts.google.com/o/oauth2/v2/auth?..." }
+    GmailConfirmed:
+      description: บันทึก Google token สำเร็จ
+      content:
+        application/json:
+          example: { status: success, data: "Google token created successfully." }
+    GmailError:
+      description: |
+        Google ปฏิเสธ (เช่น code ผิด / หมดอายุ / ใช้ซ้ำ, client_id หรือ client_secret ไม่ถูกต้อง)
+        หรือไม่ได้ส่ง `account` / `data` มาเลย
+      content:
+        application/json:
+          examples:
+            internal:
+              summary: Error ที่พบบ่อย
+              value: { error: "Internal Server Error" }
+            service:
+              summary: service คืน success=false (ข้อความ error ในโค้ดยังเป็นของ getBalance)
+              value: { error: "Failed to fetch account balance", details: "..." }
+    KtbBadRequest:
+      description: ยังไม่ได้เชื่อม Gmail หรือหา payment ของ token ไม่เจอ
+      content:
+        application/json:
+          examples:
+            gmail:
+              summary: ยังไม่ได้ทำ getGmailUrl / confirmGmailUrl
+              value: { status: error, message: "Please authorize Gmail access before continuing." }
+            missingContext:
+              summary: middleware ไม่ได้แนบ localPayment
+              value: { status: error, message: "Missing localPayment context" }
+    KtbError:
+      description: |
+        - login ไม่ผ่าน (รหัสผิด, `bankAccount` ว่าง, OTP ไม่มา) หรือส่ง body ไม่ครบ → `Internal Server Error`
+        - KTB ตอบ error → `Failed to fetch ...` พร้อม `details` จาก KTB
+      content:
+        application/json:
+          examples:
+            internal:
+              summary: login ไม่ผ่าน / error ภายใน
+              value: { error: "Internal Server Error" }
+            bank:
+              summary: KTB ตอบ error
+              value: { error: "Failed to fetch getStatement", details: { status: 401, data: {} } }
+    ScbError:
+      description: |
+        - login ไม่ผ่าน → `Failed to login`
+        - SCB ตอบ error → `Failed to fetch ...` พร้อม `details`
+        - ส่ง body ไม่ครบ / error ภายใน → `Internal Server Error`
+      content:
+        application/json:
+          examples:
+            login: { summary: "login ไม่ผ่าน", value: { error: "Failed to login", details: "Failed to verify user or unknown error." } }
+            bank: { summary: "ธนาคารตอบ error", value: { error: "Failed to fetch account balance", details: "Authentication Failed or Unknown Error." } }
+            internal: { summary: "error ภายใน / ส่งข้อมูลไม่ครบ", value: { error: "Internal Server Error" } }
+    BadRequest:
+      description: ข้อมูลไม่ครบ
+      content:
+        application/json:
+          example: { status: error, message: "credentialsObj is required and must include installed field" }
+    Unauthorized:
+      description: ไม่ได้ส่ง token หรือ token ไม่ถูกต้อง
+      content:
+        application/json:
+          examples:
+            missing: { summary: "ไม่ได้ส่ง token", value: { error: "Unauthorized: Token is required" } }
+            invalid: { summary: "token ไม่ถูกต้อง", value: { error: "Unauthorized: Invalid token" } }
+    Forbidden:
+      description: IP ไม่อยู่ใน whitelist
+      content:
+        application/json:
+          example: { error: "Forbidden: IP not allowed", ip: "1.2.3.4" }
+
