@@ -6,9 +6,7 @@ info:
     API สำหรับเชื่อมต่อธนาคาร **KTB** และ **SCB** (ดูยอดเงิน, Statement, ตรวจชื่อบัญชี, โอนเงิน)
 
     ## วิธีทดสอบในหน้านี้
-    1. KTB และ SCB อยู่คนละ server – หน้า docs เลือก server ให้ตาม endpoint อัตโนมัติ
-       - **KTB** → `http://203.172.89.145:3000/api/v1`
-       - **SCB** → `http://143.198.81.200:3000/api/v1`
+    1. KTB และ SCB ใช้ server เดียวกัน → `http://203.172.89.145:3000/api/v1`
     2. กด **ใส่ Token** แล้วใส่ token ของ **KTB** (`ktbAuth`) และ **SCB** (`scbAuth`) – คนละตัวกัน ใส่ครั้งเดียว ระบบเลือกให้ตาม endpoint
     3. เปิด endpoint ที่ต้องการ แล้วกรอกข้อมูลของคุณเองในช่อง **ข้อมูลที่ส่ง (Request body)** จากนั้นกด **ส่งคำขอ**
        – ดูรูปแบบ / ตัวอย่างค่าแต่ละ field ได้ที่แท็บ **โครงสร้างข้อมูล**
@@ -553,7 +551,7 @@ paths:
   # ============================ SCB ============================
   /payment/scb/getGmailUrl:
     servers:
-      - url: http://143.198.81.200:3000/api/v1
+      - url: http://203.172.89.145:3000/api/v1
         description: SCB server
     post:
       tags: [SCB / Gmail]
@@ -599,7 +597,7 @@ paths:
 
   /payment/scb/confirmGmailUrl:
     servers:
-      - url: http://143.198.81.200:3000/api/v1
+      - url: http://203.172.89.145:3000/api/v1
         description: SCB server
     post:
       tags: [SCB / Gmail]
@@ -649,7 +647,7 @@ paths:
 
   /payment/scb/getBalance:
     servers:
-      - url: http://143.198.81.200:3000/api/v1
+      - url: http://203.172.89.145:3000/api/v1
         description: SCB server
     post:
       tags: [SCB / Request]
@@ -724,7 +722,7 @@ paths:
 
   /payment/scb/getStatement:
     servers:
-      - url: http://143.198.81.200:3000/api/v1
+      - url: http://203.172.89.145:3000/api/v1
         description: SCB server
     post:
       tags: [SCB / Request]
@@ -806,7 +804,7 @@ paths:
 
   /payment/scb/getName:
     servers:
-      - url: http://143.198.81.200:3000/api/v1
+      - url: http://203.172.89.145:3000/api/v1
         description: SCB server
     post:
       tags: [SCB / Request]
@@ -908,7 +906,7 @@ paths:
 
   /payment/scb/tranfer:
     servers:
-      - url: http://143.198.81.200:3000/api/v1
+      - url: http://203.172.89.145:3000/api/v1
         description: SCB server
     post:
       tags: [SCB / Request]
@@ -1052,7 +1050,7 @@ paths:
 
   /payment/scb/checkDetail:
     servers:
-      - url: http://143.198.81.200:3000/api/v1
+      - url: http://203.172.89.145:3000/api/v1
         description: SCB server
     post:
       tags: [SCB / Request]

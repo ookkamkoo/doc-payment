@@ -31,7 +31,7 @@ const specPath = path.join(__dirname, "openapi.yaml");
 // เลือกปลายทางจาก path: /payment/ktb/* → KTB, /payment/scb/* → SCB (เปลี่ยนได้ด้วย env)
 const API_TARGETS = {
   ktb: (process.env.KTB_API_TARGET || "http://203.172.89.145:3000").replace(/\/$/, ""),
-  scb: (process.env.SCB_API_TARGET || "http://143.198.81.200:3000").replace(/\/$/, ""),
+  scb: (process.env.SCB_API_TARGET || "http://203.172.89.145:3000").replace(/\/$/, ""),
 };
 const DEFAULT_TARGET = API_TARGETS.ktb; // path อื่น เช่น health check
 const targetFor = (url) => {
