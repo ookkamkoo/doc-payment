@@ -74,6 +74,35 @@ app.get("/assets/proxy-targets.js", (req, res) => {
   );
 });
 
+// ใส่ Bearer token ให้อัตโนมัติ (เฉพาะ SHOW_DATA=true) จาก "token" ของแต่ละธนาคารใน test-data.local.json
+// ktb.token → ktbAuth, scb.token → scbAuth
+app.get("/assets/preauth.js", (req, res) => {
+  const tokens = {};
+  if (showData() && fs.existsSync(localExamplesPath)) {
+    try {
+      const local = JSON.parse(fs.readFileSync(localExamplesPath, "utf8"));
+      for (const bank of ["ktb", "scb"]) {
+        if (local[bank]?.token) tokens[`${bank}Auth`] = local[bank].token;
+      }
+    } catch (e) {}
+  }
+  res.set("Cache-Control", "no-store");
+  res.type("application/javascript").send(`(function () {
+  var tokens = ${JSON.stringify(tokens)};
+  if (!Object.keys(tokens).length) return;
+  var tries = 0;
+  var timer = setInterval(function () {
+    var ui = window.ui;
+    if (ui && ui.preauthorizeApiKey && ui.specSelectors && ui.specSelectors.specJson().get("components")) {
+      clearInterval(timer);
+      Object.keys(tokens).forEach(function (k) { ui.preauthorizeApiKey(k, tokens[k]); });
+    } else if (++tries > 150) {
+      clearInterval(timer);
+    }
+  }, 200);
+})();`);
+});
+
 // ไฟล์ JS ที่จัดกลุ่ม tag เป็นหัวข้อใหญ่ (KTB / SCB)
 app.use("/assets", express.static(path.join(__dirname, "public")));
 
@@ -113,7 +142,7 @@ app.use(
   swaggerUi.serve,
   swaggerUi.setup(null, {
     customSiteTitle: "Payment API Docs",
-    customJs: ["/assets/proxy-targets.js", "/assets/tag-groups.js", "/assets/i18n-th.js", "/assets/body-comments.js"],
+    customJs: ["/assets/proxy-targets.js", "/assets/tag-groups.js", "/assets/i18n-th.js", "/assets/body-comments.js", "/assets/preauth.js"],
     customCss: `
       .swagger-ui .opblock-tag-section.tag-sub { margin-left: 24px; }
       .swagger-ui .opblock-tag-section.tag-group-first::before {
