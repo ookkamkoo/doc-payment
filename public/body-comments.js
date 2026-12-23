@@ -68,12 +68,12 @@
       var ta = areas[i];
       if (document.activeElement === ta) continue; // ไม่แตะระหว่างที่ผู้ใช้กำลังพิมพ์
       var el = ta.closest(".opblock").querySelector(".opblock-summary-path");
-      var m = el && (el.getAttribute("data-path") || "").match(/^\/payment\/([^/]+)\/([^/]+)$/);
+      var m = el && (el.getAttribute("data-path") || "").match(/^\/payment\/(.+)$/);
       if (!m) continue;
       var parsed;
       try { parsed = JSON.parse(ta.value); } catch (e) { continue; } // มี comment แล้ว หรือ JSON ไม่ถูก
       if (!parsed || typeof parsed !== "object") continue;
-      setValue.call(ta, renderCommented(parsed, comments, m[1] + "/" + m[2]));
+      setValue.call(ta, renderCommented(parsed, comments, m[1]));
       ta.dispatchEvent(new Event("input", { bubbles: true }));
     }
   }

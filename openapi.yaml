@@ -17,6 +17,7 @@ info:
     - endpoint ของ **SCB** ใช้ token ของ SCB
 
     ## ลำดับการใช้งาน
+    0. `POST /payment/create` สร้าง token (ทำครั้งแรกครั้งเดียว – ดูหัวข้อ **Token**)
     1. `POST /payment/{bank}/getGmailUrl` → เปิด URL ที่ได้เพื่ออนุญาต Gmail (ใช้อ่าน OTP)
     2. `POST /payment/{bank}/confirmGmailUrl` ส่ง `code` ที่ได้จาก Google → ระบบบันทึกสิทธิ์อ่าน Gmail ไว้ให้
     3. เรียก endpoint ธนาคาร (getBalance / getStatement / getName / tranfer)
@@ -36,6 +37,7 @@ info:
 # fields = ค่ากลางตามชื่อฟิลด์ | overrides = เฉพาะ endpoint ("<bank>/<endpoint>" หรือ "<bank>/*") ระบุด้วย path เช่น data.amount
 x-body-comments:
   fields:
+    name: "ชื่อผู้ใช้งาน / ระบบ (ชื่อเดิมจะได้ token เดิม)"
     account: บัญชีธนาคารที่ใช้ทำรายการ
     maker: user ผู้อนุมัติ (maker) – Gmail ของ user นี้ใช้รับ OTP
     companyCode: รหัสบริษัท
@@ -89,6 +91,8 @@ servers:
     description: KTB server
 tags:
   - name: System
+  - name: Token
+    description: สร้าง token สำหรับใช้เป็น Bearer token ของ endpoint ธนาคาร
   - name: KTB / Gmail
     description: |
       ธนาคารกรุงไทย – เชื่อม Gmail เพื่อให้ระบบอ่าน OTP อัตโนมัติ (ทำครั้งแรกครั้งเดียวต่อ token)
@@ -121,6 +125,69 @@ paths:
           content:
             application/json:
               example: { message: "🚀 Server is running!" }
+
+  # ============================ Token ============================
+  /payment/create:
+    servers:
+      - url: http://203.172.89.145:3000/api/v1
+    post:
+      tags: [Token]
+      security: []
+      summary: create token – สร้าง token
+      description: |
+        สร้าง token ใหม่จาก `name` – **ไม่ต้องใส่ Token** (เรียกได้จาก IP ที่อยู่ใน whitelist)
+
+        - ถ้า `name` นี้ยังไม่มี → สร้าง token ใหม่ ตอบ **201**
+        - ถ้า `name` นี้มีอยู่แล้ว → ตอบข้อมูลเดิม (token เดิม) **200** – ไม่สร้างซ้ำ
+
+        นำ `data.token` ไปใส่ที่ปุ่ม **ใส่ Token** (`ktbAuth` / `scbAuth`) แล้วทำ Gmail ของธนาคารต่อ
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, example: "p2p-payment", description: ชื่อผู้ใช้งาน / ระบบ (ใช้เป็น key – ชื่อเดิมได้ token เดิม) }
+            example:
+              name: ""
+      responses:
+        "201":
+          description: สร้าง token ใหม่สำเร็จ
+          content:
+            application/json:
+              example:
+                status: success
+                timestamp: "2026-12-23 16:30:00"
+                data:
+                  id: 1
+                  name: p2p-payment
+                  token: 0123456789abcdef0123456789abcdef
+                  status: true
+        "200":
+          description: มี `name` นี้อยู่แล้ว – ตอบข้อมูลเดิม (token เดิม)
+          content:
+            application/json:
+              example:
+                status: success
+                timestamp: "2026-12-23 16:30:00"
+                data:
+                  id: 1
+                  name: p2p-payment
+                  token: 0123456789abcdef0123456789abcdef
+                  status: true
+        "400":
+          description: ไม่ได้ส่ง `name`
+          content:
+            application/json:
+              example: { status: error, timestamp: "2026-12-23 16:30:00", message: "name ต้องไม่ว่าง" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500":
+          description: error ภายใน
+          content:
+            application/json:
+              example: { status: error, timestamp: "2026-12-23 16:30:00", message: "..." }
 
   # ============================ KTB ============================
   /payment/ktb/getGmailUrl:
